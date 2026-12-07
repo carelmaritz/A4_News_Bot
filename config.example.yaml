@@ -1,0 +1,186 @@
+# A4 News Bot configuration
+# ---------------------------------------------------------------------------
+# Copy this file to config.yaml and change it to suit you. Every setting has a
+# sensible default, so you can delete anything you don't care about.
+#
+# Any value can use environment variables: ${NAME} or ${NAME:-default}.
+# Use that for passwords so they stay out of this file.
+
+newspaper:
+  title: "The Daily Page"
+  subtitle: "News that fits on one sheet of paper"
+  timezone: "Europe/London"     # IANA name, e.g. America/New_York, Africa/Johannesburg
+  date_format: "%A, %-d %B %Y"
+  columns: 3
+  font_size: 7.6                # body text size in points; headlines scale with it
+  show_summaries: true          # one or two sentences under each headline
+  summary_chars: 260            # longest summary; shortened automatically to fit
+  max_age_hours: 36             # ignore stories older than this
+  fonts: auto                   # auto = Liberation fonts if installed, else built-in
+
+# When the paper is made and printed (in newspaper.timezone).
+schedule:
+  times: ["06:30"]
+  days: [mon, tue, wed, thu, fri, sat, sun]
+  run_on_start: false           # also print once when the container starts
+
+# Local weather from Open-Meteo (free, no API key). Find your coordinates on
+# any map site. Alerts appear in the section marked `weather_alerts: true`.
+weather:
+  enabled: true
+  location_name: "London"
+  latitude: 51.507
+  longitude: -0.128
+  units: metric                 # metric or imperial
+  alerts:                       # thresholds are always metric
+    heat_c: 32
+    frost_c: 0
+    gust_kmh: 65
+    rain_mm: 25
+    uv_index: 8
+
+# Sections are printed in this order and flow through the columns.
+#
+#   feeds:            RSS or Atom URLs. Use `{url: ..., name: ...}` to set the
+#                     source name printed under each story.
+#   max_items:        most stories to show. The bot drops stories from the
+#                     longest section if the page gets too full.
+#   include_keywords: if set, only stories mentioning at least one of these
+#                     words are kept, and they're ranked by how many match.
+#                     A trailing * matches word endings (flood* = floods, flooding).
+#   exclude_keywords: stories mentioning any of these are skipped.
+#
+# A story only ever appears once, in the first section that picks it.
+sections:
+  - title: "Top headlines"
+    max_items: 7
+    feeds:
+      - {url: "https://feeds.bbci.co.uk/news/world/rss.xml", name: "BBC"}
+      - {url: "https://www.theguardian.com/world/rss", name: "Guardian"}
+      - {url: "https://feeds.npr.org/1001/rss.xml", name: "NPR"}
+      - {url: "https://www.aljazeera.com/xml/rss/all.xml", name: "Al Jazeera"}
+    exclude_keywords: ["live updates", "quiz", "in pictures"]
+
+  - title: "AI & IT"
+    max_items: 7
+    feeds:
+      - {url: "https://feeds.arstechnica.com/arstechnica/technology-lab", name: "Ars Technica"}
+      - {url: "https://www.theverge.com/rss/ai-artificial-intelligence/index.xml", name: "The Verge"}
+      - {url: "https://techcrunch.com/category/artificial-intelligence/feed/", name: "TechCrunch"}
+      - {url: "https://hnrss.org/frontpage?points=200", name: "Hacker News"}
+      - {url: "https://www.bleepingcomputer.com/feed/", name: "BleepingComputer"}
+    exclude_keywords: ["deal", "deals", "discount", "sponsored", "best buy"]
+
+  # News that could affect your household: power, water, weather, prices,
+  # supply problems, health, recalls and scams. Add your own local sources for
+  # the best results, for example:
+  #   UK weather warnings: https://www.metoffice.gov.uk/public/data/PWSCache/WarningsRSS/Region/UK
+  #   US weather alerts:   https://api.weather.gov/alerts/active.atom?area=TX   (your state code)
+  #   your power or water utility's news feed, your city or council's news feed
+  - title: "Household resilience"
+    max_items: 6
+    max_age_hours: 48
+    weather_alerts: true
+    feeds:
+      - {url: "https://feeds.bbci.co.uk/news/rss.xml", name: "BBC"}
+      - {url: "https://www.theguardian.com/uk/rss", name: "Guardian"}
+      - {url: "https://www.theguardian.com/money/rss", name: "Guardian Money"}
+      - {url: "https://www.bleepingcomputer.com/feed/", name: "BleepingComputer"}
+    include_keywords:
+      # utilities
+      - power cut*
+      - power outage*
+      - blackout*
+      - load shedding
+      - grid
+      - water supply
+      - boil water
+      - hosepipe ban
+      - drought
+      # weather and hazards
+      - flood*
+      - storm*
+      - heatwave
+      - wildfire*
+      - weather warning*
+      - snow
+      - evacuat*
+      # cost of living
+      - energy bill*
+      - energy price*
+      - fuel price*
+      - petrol
+      - diesel
+      - food price*
+      - interest rate*
+      - inflation
+      - shortage*
+      # health and safety
+      - recall*
+      - outbreak*
+      - bird flu
+      - norovirus
+      # disruption
+      - strike*
+      - rail disruption
+      # scams and cyber risks to households
+      - scam*
+      - phishing
+      - data breach*
+      - ransomware
+    exclude_keywords: ["football", "cricket", "rugby", "tennis"]
+
+# A small "Markets" box in the bottom-right corner: price, daily change and
+# a 30-day trend line for up to 6 symbols. Prices come from Yahoo Finance
+# (no API key). Use Yahoo's symbols, which you can look up on finance.yahoo.com:
+#   AAPL, MSFT          US shares
+#   ^GSPC, ^IXIC, ^FTSE  indices (S&P 500, Nasdaq, FTSE 100)
+#   VOD.L, NPN.JO, SAP.DE  London, Johannesburg, Frankfurt…
+#   BTC-USD             crypto
+#   EURUSD=X, USDZAR=X  exchange rates
+# Prices are from the last close (or the latest trade if the market is open).
+stocks:
+  enabled: true
+  title: "Markets"
+  trend_days: 30
+  symbols:
+    - {symbol: "^GSPC", name: "S&P 500"}
+    - AAPL
+    - MSFT
+
+sudoku:
+  enabled: true
+  difficulty: medium            # easy, medium or hard
+  show_yesterdays_solution: true
+
+# How the page gets to paper. Pick one backend:
+#   file  - only save the PDF to output.dir (start with this to test)
+#   ipp   - send straight to a network printer (most modern printers; no drivers)
+#   cups  - hand it to a CUPS print server (for printers that don't accept PDF)
+#   email - send to your printer's email-print address (HP ePrint, Epson Connect…)
+printer:
+  backend: file
+  copies: 1
+  ipp:
+    # Usually ipp://<printer-ip>/ipp/print. Use ipps:// for an encrypted connection.
+    uri: "ipp://192.168.1.50/ipp/print"
+    verify_tls: false           # printers use self-signed certificates for ipps
+    sides: one-sided
+    color: false                # print in black and white to save colour ink
+  cups:
+    server: ""                  # e.g. 192.168.1.10:631, empty = CUPS_SERVER env var
+    printer: ""                 # queue name; empty = server's default printer
+    options: {}                 # extra lp -o options, e.g. {fit-to-page: "true"}
+  email:
+    to: "your-printer@hpeprint.com"
+    from: "${SMTP_FROM:-}"
+    smtp_host: "${SMTP_HOST:-smtp.gmail.com}"
+    smtp_port: 587
+    username: "${SMTP_USERNAME:-}"
+    password: "${SMTP_PASSWORD:-}"
+    starttls: true
+    subject: "Daily newspaper"
+
+output:
+  dir: /output                  # PDFs are kept here too
+  keep_days: 14                 # delete older PDFs (0 = keep forever)

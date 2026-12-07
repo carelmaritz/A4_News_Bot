@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "a4newsbot"
+dynamic = ["version"]
+description = "A daily one-page A4 newspaper for your printer"
+readme = "README.md"
+license = {text = "GPL-3.0-or-later"}
+requires-python = ">=3.10"
+dependencies = [
+    "feedparser>=6.0",
+    "requests>=2.31",
+    "PyYAML>=6.0",
+    "reportlab>=4.0",
+    "tzdata>=2024.1",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pypdf>=4"]
+
+[project.scripts]
+a4newsbot = "a4newsbot.__main__:main"
+
+[tool.setuptools]
+packages = ["a4newsbot"]
+
+[tool.setuptools.dynamic]
+version = {attr = "a4newsbot.__version__"}
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

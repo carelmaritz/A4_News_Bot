@@ -1,0 +1,17 @@
+services:
+  a4newsbot:
+    image: ghcr.io/carelmaritz/a4_news_bot:latest
+    # Or build it yourself from this folder:
+    # build: .
+    container_name: a4newsbot
+    restart: unless-stopped
+    volumes:
+      - ./config.yaml:/config/config.yaml:ro
+      - ./output:/output
+    environment:
+      LOG_LEVEL: INFO
+      # Secrets referenced from config.yaml as ${NAME}:
+      # SMTP_USERNAME: me@example.com
+      # SMTP_PASSWORD: change-me
+      # For the cups backend, instead of printer.cups.server:
+      # CUPS_SERVER: 192.168.1.10:631
