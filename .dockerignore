@@ -1,0 +1,9 @@
+.git
+.github
+output
+tests
+docs
+*.pdf
+config.yaml
+__pycache__
+.pytest_cache
