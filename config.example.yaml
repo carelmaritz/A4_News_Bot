@@ -154,6 +154,8 @@ sections:
 #   VOD.L, NPN.JO, SAP.DE  London, Johannesburg, Frankfurt…
 #   BTC-USD             crypto
 #   EURUSD=X, USDZAR=X  exchange rates
+#   0P0000TKZM.L        UK funds have codes like this (search the fund's name);
+#                       add `label:` to print a friendlier code in bold
 # Prices are from the last close (or the latest trade if the market is open).
 stocks:
   enabled: true
@@ -163,6 +165,7 @@ stocks:
     - {symbol: "^GSPC", name: "S&P 500"}
     - AAPL
     - MSFT
+    # - {symbol: "0P0000TKZM.L", label: "VGLS80A", name: "Vanguard LifeStrategy 80% Acc"}
 
 sudoku:
   enabled: true

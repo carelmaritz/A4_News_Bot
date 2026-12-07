@@ -39,6 +39,11 @@ class Quote:
     currency: str = ""
     closes: list[float] = field(default_factory=list)
     as_of: dt.date | None = None
+    label: str = ""  # shown in bold instead of the symbol, e.g. "VGLS80A"
+
+    @property
+    def display(self) -> str:
+        return self.label or self.symbol.lstrip("^")
 
     @property
     def ok(self) -> bool:
@@ -60,6 +65,10 @@ def _spec(entry: Any) -> tuple[str, str | None]:
     return str(entry), None
 
 
+def _label(entry: Any) -> str:
+    return str(entry.get("label") or "") if isinstance(entry, dict) else ""
+
+
 def parse_chart(data: dict, symbol: str, name: str | None = None) -> Quote:
     result = data["chart"]["result"][0]
     meta = result.get("meta", {})
@@ -68,15 +77,25 @@ def parse_chart(data: dict, symbol: str, name: str | None = None) -> Quote:
     series = [(t, c) for t, c in zip(stamps, raw) if c is not None]
     closes = [c for _, c in series]
 
-    price = meta.get("regularMarketPrice")
-    if price is None and closes:
-        price = closes[-1]
-    prev = closes[-2] if len(closes) >= 2 else meta.get("chartPreviousClose")
+    def day(ts: int | None) -> dt.date | None:
+        return dt.datetime.fromtimestamp(ts, tz=dt.timezone.utc).date() if ts else None
+
+    # Use whichever is newer: the headline price or the last daily close.
+    # Yahoo's headline price for UK funds can lag the history by days.
+    meta_price, meta_day = meta.get("regularMarketPrice"), day(meta.get("regularMarketTime"))
+    last_day = day(series[-1][0]) if series else None
+    if closes and (meta_price is None or meta_day is None or last_day > meta_day):
+        price, as_of = closes[-1], last_day
+        prev = closes[-2] if len(closes) >= 2 else meta.get("chartPreviousClose")
+    elif closes and meta_day > last_day:
+        # Today's price isn't in the daily history yet: compare with the last close.
+        price, as_of, prev = meta_price, meta_day, closes[-1]
+        closes = closes + [meta_price]
+    else:
+        # Same day (a market that's open: the headline price is the freshest).
+        price, as_of = meta_price, meta_day
+        prev = closes[-2] if len(closes) >= 2 else meta.get("chartPreviousClose")
     change = (price / prev - 1) * 100 if price is not None and prev else None
-    as_of = None
-    when = meta.get("regularMarketTime") or (series[-1][0] if series else None)
-    if when:
-        as_of = dt.datetime.fromtimestamp(when, tz=dt.timezone.utc).date()
 
     return Quote(
         symbol=symbol,
@@ -104,10 +123,11 @@ def fetch_quote(entry: Any, cfg: dict) -> Quote:
             resp.raise_for_status()
             quote = parse_chart(resp.json(), symbol, name)
             quote.closes = quote.closes[-days:]
+            quote.label = _label(entry)
             return quote
         except (requests.RequestException, KeyError, IndexError, TypeError, ValueError) as exc:
             log.warning("quote failed for %s via %s: %s", symbol, host, exc)
-    return Quote(symbol=symbol, name=name or symbol)
+    return Quote(symbol=symbol, name=name or symbol, label=_label(entry))
 
 
 def fetch_quotes(cfg: dict) -> list[Quote] | None:

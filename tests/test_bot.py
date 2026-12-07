@@ -221,6 +221,29 @@ def test_parse_chart():
     assert q.price_text().startswith("$")
 
 
+def _chart(meta_price, meta_day, closes_by_day):
+    ts = lambda d: int(dt.datetime(2026, 12, d, 16, 30, tzinfo=dt.timezone.utc).timestamp())
+    return {"chart": {"result": [{
+        "meta": {"regularMarketPrice": meta_price, "regularMarketTime": ts(meta_day), "currency": "GBP"},
+        "timestamp": [ts(d) for d, _ in closes_by_day],
+        "indicators": {"quote": [{"close": [c for _, c in closes_by_day]}]},
+    }]}}
+
+
+def test_parse_chart_prefers_the_newest_price():
+    # UK fund: headline price stuck on the 3rd, history already has the 4th.
+    q = stocks.parse_chart(_chart(388.7, 3, [(2, 387.2), (3, 388.7), (4, 385.5), (7, None)]), "F")
+    assert q.price == 385.5 and q.as_of == dt.date(2026, 12, 4)
+    assert q.change_pct == pytest.approx((385.5 / 388.7 - 1) * 100)
+    # Headline price newer than the history: compare with the last close.
+    q = stocks.parse_chart(_chart(110.0, 7, [(3, 90.0), (4, 100.0)]), "X")
+    assert q.price == 110.0 and q.as_of == dt.date(2026, 12, 7)
+    assert q.change_pct == pytest.approx(10.0) and q.closes[-1] == 110.0
+    # Same day (market open): headline price, compared with the previous close.
+    q = stocks.parse_chart(_chart(105.0, 4, [(3, 100.0), (4, 104.0)]), "Y")
+    assert q.price == 105.0 and q.change_pct == pytest.approx(5.0)
+
+
 def test_price_formats():
     assert stocks.Quote("VOD.L", "Vodafone", 72.46, currency="GBp").price_text() == "72.5p"
     assert stocks.Quote("^GSPC", "S&P", 6050.12, currency="USD").price_text() == "$6,050.12"
@@ -235,6 +258,15 @@ def test_failed_quote_is_marked_unavailable(monkeypatch):
         stocks.requests.ConnectionError("down")))
     (q,) = stocks.fetch_quotes(cfg)
     assert q.symbol == "NOPE" and not q.ok
+
+
+def test_stock_label_replaces_symbol(tmp_path):
+    cfg = sample_config(str(tmp_path))
+    cfg["stocks"]["symbols"] = [{"symbol": "AAPL", "label": "MYAPL", "name": "Apple shares"}]
+    (q,) = stocks.fetch_quotes(cfg)
+    assert q.display == "MYAPL" and q.symbol == "AAPL"
+    text = PdfReader(io.BytesIO(render_pdf(cfg, app.make_edition(cfg)))).pages[0].extract_text()
+    assert "MYAPL" in text and "Apple shares" in text
 
 
 def test_stocks_config_limits():

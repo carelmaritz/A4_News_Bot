@@ -142,7 +142,9 @@ Use the symbols [Yahoo Finance](https://finance.yahoo.com) uses: add the
 exchange suffix for non-US shares (`.L` London, `.JO` Johannesburg, `.DE`
 Frankfurt, `.AX` Sydney…), `^` for indices, `BTC-USD` for crypto and
 `EURUSD=X` for exchange rates. The name is optional; it's looked up if you
-leave it out. Yahoo's price service is free but unofficial, so if it ever
+leave it out. UK funds have codes like `0P0000TKZM.L` (search Yahoo Finance
+for the fund's name); add `label: "VGLS80A"` to print a friendlier code in
+bold instead. Yahoo's price service is free but unofficial, so if it ever
 fails the box says "unavailable" and the rest of the paper still prints.
 
 ### Household resilience

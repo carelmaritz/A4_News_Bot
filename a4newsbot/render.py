@@ -418,11 +418,20 @@ class _Layout:
                 c.line(x0, row_top + 2, x0 + w, row_top + 2)
                 c.setStrokeColor(colors.black)
             c.setFont(self.f.sans_bold, big)
-            c.drawString(x0, row_top - 9, self._fit(q.symbol.lstrip("^"), self.f.sans_bold, big, name_w))
-            if q.name != q.symbol:
+            c.drawString(x0, row_top - 9, self._fit(q.display, self.f.sans_bold, big, name_w))
+            name = q.name if q.name not in (q.symbol, q.display) else ""
+            stale = ""
+            if q.ok and q.as_of and dates and q.as_of < max(dates):
+                # Older than the date in the box's header (e.g. a fund priced late).
+                stale = f"{q.as_of.day} {q.as_of:%b}"
+            if name or stale:
+                # Shorten the name, never the date.
+                tail = (" · " if name and stale else "") + stale
+                room = name_w - pdfmetrics.stringWidth(self._plain(tail), self.f.sans, small)
+                sub = (self._fit(name, self.f.sans, small, room) if name else "") + self._plain(tail)
                 c.setFont(self.f.sans, small)
                 c.setFillColor(GREY)
-                c.drawString(x0, row_top - 18, self._fit(q.name, self.f.sans, small, name_w))
+                c.drawString(x0, row_top - 18, sub)
                 c.setFillColor(colors.black)
             if not q.ok:
                 c.setFont(self.f.serif_italic, self.fs)
@@ -434,11 +443,13 @@ class _Layout:
                 c.setFont(self.f.sans_bold, big)
                 c.drawRightString(x0 + w, row_top - 9, self._plain(q.price_text()))
                 if q.change_pct is not None:
-                    pct = f"{'+' if q.change_pct >= 0 else '-'}{abs(q.change_pct):.2f}%"
+                    change = round(q.change_pct, 2)
+                    pct = f"{'+' if change > 0 else '-' if change < 0 else ''}{abs(change):.2f}%"
                     c.setFont(self.f.sans, small + 0.4)
                     c.drawRightString(x0 + w, row_top - 18, pct)
-                    tw = c.stringWidth(pct, self.f.sans, small + 0.4)
-                    self._arrow(c, x0 + w - tw - 5, row_top - 17.5, q.change_pct >= 0)
+                    if change:
+                        tw = c.stringWidth(pct, self.f.sans, small + 0.4)
+                        self._arrow(c, x0 + w - tw - 5, row_top - 17.5, change > 0)
             row_top -= self.row_h
 
     def _sparkline(self, c, values: list[float], x: float, y: float, w: float, h: float):
