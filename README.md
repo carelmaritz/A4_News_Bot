@@ -17,13 +17,16 @@ file. It needs no API keys.
 - **Sections you configure**, each built from any RSS or Atom feeds, with
   optional keyword filters (`include_keywords`, `exclude_keywords`).
 - **Always exactly one page.** When there's too much news, summaries get
-  shorter first, then the least important stories are dropped.
+  shorter first, then the least important stories are dropped. When there's
+  room to spare, summaries get longer.
+- **No repeats.** The same story from two outlets is printed once.
 - **Local weather and resilience alerts** from [Open-Meteo](https://open-meteo.com)
   (free, no key): frost, heat, strong wind, heavy rain, storms and high UV.
 - **A markets box** with up to six shares, indices, currencies or crypto:
   price, daily change and a 30-day trend line (from Yahoo Finance, no key).
 - **A daily sudoku** (easy, medium or hard) with exactly one solution, plus
-  yesterday's solution.
+  the solution to the previous edition's puzzle (Friday's on a Monday if you
+  skip weekends).
 - **Printing** over IPP (most network printers, no drivers needed), through a
   CUPS server, or by email-to-print. You can also just save the PDF.
 - Runs on a schedule (several times a day if you like), keeps two weeks of
@@ -64,10 +67,12 @@ docker compose up -d
 ### Without Docker
 
 ```bash
-pip install -r requirements.txt
+pip install -r requirements.lock
 cp config.example.yaml config.yaml
 python -m a4newsbot once --no-print
 ```
+
+PDFs go to `./output` (set `output.dir` to change it).
 
 ## Commands
 
@@ -75,9 +80,13 @@ python -m a4newsbot once --no-print
 | --- | --- |
 | `run` (default) | Waits and makes an edition at each scheduled time. |
 | `once` | Makes one edition now and prints it. `--no-print` only saves it; `-o file.pdf` picks the file name. |
-| `check` | Validates the config and tests every feed, showing how many fresh stories each one has. |
+| `check` | Validates the config and tests every feed (showing how many fresh stories each has), the weather, the markets and the printer, without printing anything. |
 
 Add `-c path/to/config.yaml` to use a different config file, or set `A4NB_CONFIG`.
+
+Mistakes in the config are caught at start-up: an impossible time like
+`25:00` or a misspelled day stops the bot with a clear message, and a
+misspelled setting (say `max_item:`) is logged as a warning.
 
 ## Choosing your news
 
@@ -98,11 +107,20 @@ sections:
 - Sections are printed in order and flow through the three columns.
 - `include_keywords` keeps only stories that mention at least one keyword,
   ranked by how many they mention. `flood*` also matches *floods* and
-  *flooding*.
-- A story only appears once, in the first section that picks it.
+  *flooding*. Phrases work too (`rail strike*`). A keyword doesn't match after
+  a hyphen, so `grid` skips *off-grid*.
+- For anything fancier, write a regular expression as `'re:...'`. For example
+  `exclude_keywords: ['re:\blive$']` skips live blogs, whose headlines end
+  in "live". Use single quotes in YAML so the backslash is kept.
+- A story only appears once, in the first section that picks it. Headlines
+  from different outlets that share most of their words count as the same
+  story.
+- Summaries are cleaned of feed clutter such as Hacker News link lists,
+  "[…]", "Continue reading" and "The post … appeared first on …".
 - Sections without keywords take turns between their feeds, so one busy feed
   can't fill the whole section.
-- `max_age_hours` (paper-wide or per section) drops old stories.
+- `max_age_hours` (paper-wide or per section) drops old stories. Stories
+  without a date count from when the bot first saw them.
 
 Most news sites still publish RSS. Search for "*site name* RSS", or look for an
 RSS icon. For sites without one, [hnrss.org](https://hnrss.org) (Hacker
@@ -156,6 +174,8 @@ printer:
 Common paths are `/ipp/print` (most brands) and `/ipp` (some HP models).
 `color: false` prints in black and white. If the job is rejected with status
 `0x040a`, your printer doesn't accept PDF directly: use CUPS instead.
+`a4newsbot check` asks the printer whether it accepts PDF before you print
+anything.
 
 The container needs to reach the printer. Normal Docker networking works for
 an IP address. Use `network_mode: host` if you want to use a `.local` name.
@@ -194,6 +214,20 @@ Put the secrets in `docker-compose.yml`'s `environment:` section (or a `.env`
 file), not in `config.yaml`. Most printers only accept mail from addresses you
 allow in their web settings.
 
+### If the printer is asleep or offline
+
+On the schedule, a failed print is tried again `printer.retries` times
+(default 3), `printer.retry_delay_minutes` apart (default 5). The PDF is
+always saved first, so nothing is lost if every try fails. `once` from the
+command line doesn't retry, so you see an error straight away.
+
+## Files the bot keeps
+
+Next to the PDFs, the output folder has a small `state.json`. It remembers
+when undated stories were first seen and which sudoku difficulty was printed
+each day, so the next solution always matches the puzzle people actually got.
+Deleting it is harmless.
+
 ## Development
 
 ```bash
@@ -214,6 +248,13 @@ so they need no network. The code is small:
 | `a4newsbot/render.py` | A4 page layout with ReportLab |
 | `a4newsbot/printers.py` | IPP, CUPS and email delivery |
 | `a4newsbot/app.py` | Builds an edition and runs the schedule |
+| `a4newsbot/state.py` | The small `state.json` memory between editions |
+
+Dependencies are listed once, in `pyproject.toml`. `requirements.lock` holds
+the exact versions the Docker image is built with. After changing the
+dependencies, regenerate it with
+`uv pip compile pyproject.toml --python-version 3.10 -o requirements.lock`.
+Dependabot proposes updates weekly.
 
 Ideas and pull requests are welcome. Some natural next steps: an optional
 LLM pass to summarise or rank stories, more puzzle types, QR codes linking to

@@ -74,6 +74,7 @@ class Edition:
     puzzle: Grid | None = None
     difficulty: str = "medium"
     yesterday_solution: Grid | None = None
+    solution_day: dt.date | None = None  # the day yesterday_solution belongs to
     sources: list[str] = field(default_factory=list)
     quotes: list[Quote] | None = None  # None = markets box turned off
     markets_title: str = "Markets"
@@ -214,7 +215,8 @@ class _Layout:
     # ---- flowables -------------------------------------------------------
 
     def _item(self, it: NewsItem, show_summary: bool, summary_chars: int, lead: bool):
-        meta_bits = [b for b in (it.source, _age(it.published, self.ed.generated_at)) if b]
+        age = _age(it.published, self.ed.generated_at) if it.dated else ""
+        meta_bits = [b for b in (it.source, age) if b]
         meta = (
             f' <font name="{self.f.sans}" size="{self.fs - 1.6:.1f}" color="#595959">'
             f"{_safe(' · '.join(meta_bits), self.f)}</font>"
@@ -365,7 +367,7 @@ class _Layout:
         c.setLineWidth(0.6)
         c.line(x0, y + size + 10, x0 + self.col_w, y + size + 10)
         c.setFont(self.f.sans_bold, self.fs - 1)
-        c.drawString(x0, y + size + 3, "YESTERDAY'S SOLUTION")
+        c.drawString(x0, y + size + 3, self._solution_label())
         self._grid(c, self.ed.yesterday_solution, x0, y, size, 4.6, self.f.sans, 0.2, 0.7)
         # Short how-to text next to the mini grid.
         tx = x0 + size + 4
@@ -378,6 +380,12 @@ class _Layout:
         )
         w, h = p.wrap(self.col_w - size - 4, size)
         p.drawOn(c, tx, y + size - h)
+
+    def _solution_label(self) -> str:
+        day = self.ed.solution_day
+        if day is None or day == self.ed.day - dt.timedelta(days=1):
+            return "YESTERDAY'S SOLUTION"
+        return f"{day:%A}'S SOLUTION".upper()
 
     def _stocks(self, c, x0: float, y0: float):
         quotes = self.ed.quotes or []
@@ -494,6 +502,24 @@ def _build(layout: _Layout, limits: list[int], summary_chars: int) -> tuple[byte
     return buf.getvalue(), doc.page
 
 
+def _fill(layout: _Layout, limits: list[int], summary_chars: int, pdf: bytes) -> tuple[bytes, int]:
+    """Nothing had to be cut, so use the spare room for longer summaries.
+
+    Longest that still fits wins (binary search, ~5 builds). Summaries the
+    feed itself keeps short simply stay short.
+    """
+    longest = max((len(it.summary) for s in layout.ed.sections for it in s.items), default=0)
+    lo, hi = summary_chars, min(longest, summary_chars * 3)
+    while hi - lo > 20:
+        mid = (lo + hi) // 2
+        trial, pages = _build(layout, limits, mid)
+        if pages <= 1:
+            lo, pdf = mid, trial
+        else:
+            hi = mid
+    return pdf, lo
+
+
 def render_pdf(cfg: dict, edition: Edition) -> bytes:
     fonts = setup_fonts(cfg["newspaper"].get("fonts", "auto"))
     layout = _Layout(cfg, edition, fonts)
@@ -504,6 +530,8 @@ def render_pdf(cfg: dict, edition: Edition) -> bytes:
     for _ in range(500):
         pdf, pages = _build(layout, limits, summary_chars)
         if pages <= 1:
+            if paper.get("fill_page", True) and summary_chars == int(paper.get("summary_chars", 260)):
+                pdf, summary_chars = _fill(layout, limits, summary_chars, pdf)
             log.info("layout fits: items=%s summary_chars=%d", limits, summary_chars)
             return pdf
         if summary_chars > 140:

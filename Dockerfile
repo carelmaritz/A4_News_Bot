@@ -2,7 +2,8 @@ FROM python:3.13-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    A4NB_CONFIG=/config/config.yaml
+    A4NB_CONFIG=/config/config.yaml \
+    A4NB_OUTPUT_DIR=/output
 
 # fonts-liberation: Unicode fonts for the page. cups-client: the `lp` command
 # for the optional CUPS printer backend.
@@ -11,8 +12,8 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements.lock .
+RUN pip install --no-cache-dir -r requirements.lock
 
 COPY a4newsbot ./a4newsbot
 COPY config.example.yaml ./config.example.yaml

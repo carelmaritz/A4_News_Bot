@@ -67,6 +67,30 @@ def test_bad_config_rejected():
         normalise({"printer": {"backend": "fax"}})
     with pytest.raises(ConfigError):
         normalise({"schedule": {"times": ["7am"]}})
+    with pytest.raises(ConfigError):
+        normalise({"schedule": {"times": ["25:00"]}})
+    with pytest.raises(ConfigError, match="quotes"):
+        normalise({"schedule": {"times": [390]}})  # what YAML makes of unquoted 06:30
+    with pytest.raises(ConfigError):
+        normalise({"schedule": {"days": ["funday"]}})
+    with pytest.raises(ConfigError):
+        normalise({"schedule": {"days": []}})
+    with pytest.raises(ConfigError):
+        normalise({"sections": [{"title": "x", "feeds": ["u"], "include_keywords": ["re:("]}]})
+
+
+def test_schedule_is_normalised():
+    cfg = normalise({"schedule": {"times": ["18:00", "6:30"], "days": ["Monday", "TUE"]}})
+    assert cfg["schedule"]["times"] == ["06:30", "18:00"]
+    assert cfg["schedule"]["days"] == ["mon", "tue"]
+
+
+def test_unknown_settings_are_reported(caplog):
+    normalise({"newspaper": {"titel": "x"}, "sections": [{"title": "s", "feeds": ["u"], "max_item": 3}],
+               "printer": {"cups": {"options": {"fit-to-page": "true"}}}})
+    msgs = " ".join(r.getMessage() for r in caplog.records)
+    assert "newspaper.titel" in msgs and "sections[0].max_item" in msgs
+    assert "fit-to-page" not in msgs  # free-form options aren't flagged
 
 
 # ---- selection --------------------------------------------------------------
@@ -94,8 +118,88 @@ def test_wildcard_keyword():
 
 def test_old_items_dropped():
     item = fetch.NewsItem("Old", "l", "", "s", dt.datetime(2020, 1, 1, tzinfo=dt.timezone.utc), "f")
-    out = fetch.select_items([item], {}, dt.datetime.now(dt.timezone.utc), 36, set())
+    out = fetch.select_items([item], {}, dt.datetime.now(dt.timezone.utc), 36)
     assert out == []
+
+
+def _item(title, link="", summary="", source="s", feed="f", published=None):
+    return fetch.NewsItem(title, link, summary, source, published, feed)
+
+
+def test_near_duplicate_headlines_are_dropped():
+    now = dt.datetime.now(dt.timezone.utc)
+    items = [
+        _item("Tesla and SpaceX call off a merger — at least for now", "a"),
+        _item("Tesla, SpaceX call off merger over disagreements on valuation", "b"),
+        _item("UK to provide more Storm Shadow missiles to Ukraine, as Zelenskyy meets "
+              "with Burnham and Prince of Wales – UK politics live", "c"),
+        _item("UK to provide more Storm Shadow missiles to Ukraine as Zelensky meets PM "
+              "and Prince William", "d"),
+        # Similar topic, different story: must survive.
+        _item("Bank of England holds interest rates", "e"),
+        _item("US Federal Reserve holds interest rates", "f"),
+    ]
+    out = fetch.select_items(items, {}, now, 0)
+    assert [i.link for i in out] == ["a", "c", "e", "f"]
+
+
+def test_keywords_ignore_hyphenated_words_and_support_regex():
+    pat = fetch.keyword_pattern(["grid", "storm*"])
+    assert not pat.search("my off-grid Christmas")
+    assert pat.search("grid-scale batteries")
+    assert pat.search("Storms ahead")
+    live = fetch.keyword_pattern(["re:\\blive$"])
+    assert live.search("Election results – live")
+    assert not live.search("Live music returns to the park")
+    with pytest.raises(ValueError):
+        fetch.keyword_pattern(["re:(unclosed"])
+
+
+def test_live_blogs_excluded_by_headline_only():
+    now = dt.datetime.now(dt.timezone.utc)
+    items = [_item("Budget day – live", "a"), _item("Budget passes", "b", "Watch it live on our site.")]
+    out = fetch.select_items(items, {"exclude_keywords": ["re:\\blive$"]}, now, 0)
+    assert [i.link for i in out] == ["b"]
+
+
+def test_feed_boilerplate_is_stripped():
+    hn = ("Article URL: https://www.materia-ui.com/ Comments URL: "
+          "https://news.ycombinator.com/item?id=1 Points: 401 # Comments: 86")
+    assert fetch.clean_summary(hn) == ""
+    wp = "Attackers stole customer data. […] The post Big breach appeared first on Some Site."
+    assert fetch.clean_summary(wp) == "Attackers stole customer data."
+    assert fetch.clean_summary("Short story here. Continue reading...") == "Short story here."
+
+
+def test_explicit_source_name_is_kept_whole():
+    feed = "<rss><channel><title>BBC News - World</title><item><title>Hi</title></item></channel></rss>"
+    assert fetch.parse_feed(feed, "u")[0].source == "BBC News"
+    assert fetch.parse_feed(feed, "u", "Guardian - Money")[0].source == "Guardian - Money"
+
+
+def test_same_feed_can_have_different_names_per_section():
+    cfg = sample_config()
+    url = "https://example.com/world.xml"
+    cfg["sections"] = [
+        normalise({"sections": [{"title": "A", "max_items": 1, "feeds": [{"url": url, "name": "One"}]}]})["sections"][0],
+        normalise({"sections": [{"title": "B", "max_items": 1, "feeds": [{"url": url, "name": "Two"}]}]})["sections"][0],
+    ]
+    a, b = fetch.gather_sections(cfg, dt.datetime.now(dt.timezone.utc))
+    assert a.items[0].source == "One" and b.items[0].source == "Two"
+
+
+def test_undated_items_age_from_first_sighting():
+    first_seen = {}
+    day1 = dt.datetime(2026, 12, 1, 6, 30, tzinfo=dt.timezone.utc)
+    item = _item("Undated story", "u")
+    fetch.stamp_undated([item], first_seen, day1)
+    assert item.published == day1 and not item.dated
+    # Three days later the same story is still "first seen" on day 1, so it's too old.
+    again = _item("Undated story", "u")
+    day4 = day1 + dt.timedelta(days=3)
+    fetch.stamp_undated([again], first_seen, day4)
+    assert again.published == day1
+    assert fetch.select_items([again], {}, day4, 36) == []
 
 
 # ---- weather ----------------------------------------------------------------
@@ -182,10 +286,73 @@ def test_render_builtin_fonts(tmp_path):
     assert _pages(render_pdf(cfg, edition)) == 1
 
 
+def test_render_fills_spare_room(tmp_path):
+    cfg = sample_config(str(tmp_path))
+    for s in cfg["sections"]:
+        s["max_items"] = 2
+    edition = app.make_edition(cfg)
+    for s in edition.sections:
+        for it in s.items:
+            it.summary = " ".join(["Lots more detail about this story."] * 40)
+    cfg["newspaper"]["fill_page"] = False
+    short = PdfReader(io.BytesIO(render_pdf(cfg, edition))).pages[0].extract_text()
+    cfg["newspaper"]["fill_page"] = True
+    pdf = render_pdf(cfg, edition)
+    assert _pages(pdf) == 1
+    assert len(PdfReader(io.BytesIO(pdf)).pages[0].extract_text()) > len(short) * 1.2
+
+
 def test_run_once_writes_file(tmp_path):
     cfg = sample_config(str(tmp_path))
     path = app.run_once(cfg, do_print=True)  # backend "file": no printing
     assert path.exists() and path.parent == tmp_path
+    assert (tmp_path / "state.json").exists()
+
+
+def test_print_is_retried(tmp_path, monkeypatch):
+    cfg = sample_config(str(tmp_path))
+    cfg["printer"]["retry_delay_minutes"] = 0
+    calls = []
+
+    def flaky(pdf, path, cfg):
+        calls.append(1)
+        if len(calls) < 3:
+            raise printers.PrintError("printer asleep")
+
+    monkeypatch.setattr(app, "deliver", flaky)
+    app.run_once(cfg, retry=True)
+    assert len(calls) == 3
+    calls.clear()
+    with pytest.raises(printers.PrintError):  # `once` from the command line: no retries
+        app.run_once(cfg)
+    assert len(calls) == 1
+
+
+# ---- sudoku solution ----------------------------------------------------------
+
+def test_solution_is_for_previous_scheduled_day(tmp_path):
+    cfg = sample_config(str(tmp_path))
+    cfg["schedule"]["days"] = ["mon", "tue", "wed", "thu", "fri"]
+    monday = dt.datetime(2026, 12, 7, 6, 30, tzinfo=ZoneInfo("UTC"))
+    ed = app.make_edition(cfg, monday)
+    assert ed.solution_day == dt.date(2026, 12, 4)  # Friday
+    assert ed.yesterday_solution == sudoku.for_date(dt.date(2026, 12, 4), "medium")[1]
+    text = PdfReader(io.BytesIO(render_pdf(cfg, ed))).pages[0].extract_text()
+    assert "FRIDAY'S SOLUTION" in text
+
+
+def test_solution_uses_the_difficulty_that_was_printed(tmp_path):
+    from a4newsbot.state import State
+
+    cfg = sample_config(str(tmp_path))
+    state = State(tmp_path / "state.json")
+    day1 = dt.datetime(2026, 12, 7, 6, 30, tzinfo=ZoneInfo("UTC"))
+    app.make_edition(cfg, day1, state)  # printed at "medium"
+    state.save()
+    cfg["sudoku"]["difficulty"] = "hard"
+    ed = app.make_edition(cfg, day1 + dt.timedelta(days=1), State(tmp_path / "state.json"))
+    assert ed.difficulty == "hard"
+    assert ed.yesterday_solution == sudoku.for_date(day1.date(), "medium")[1]
 
 
 # ---- scheduling ---------------------------------------------------------------
@@ -204,6 +371,7 @@ def test_next_run():
 def test_ipp_url():
     assert printers.ipp_http_url("ipp://10.0.0.5/ipp/print") == "http://10.0.0.5:631/ipp/print"
     assert printers.ipp_http_url("ipps://printer.local:443/x") == "https://printer.local:443/x"
+    assert printers.ipp_http_url("ipp://[fe80::1]/ipp/print") == "http://[fe80::1]:631/ipp/print"
 
 
 def test_ipp_print_job_against_fake_printer(monkeypatch):

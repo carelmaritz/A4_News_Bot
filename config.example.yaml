@@ -15,6 +15,7 @@ newspaper:
   font_size: 7.6                # body text size in points; headlines scale with it
   show_summaries: true          # one or two sentences under each headline
   summary_chars: 260            # longest summary; shortened automatically to fit
+  fill_page: true               # use spare room for longer summaries
   max_age_hours: 36             # ignore stories older than this
   fonts: auto                   # auto = Liberation fonts if installed, else built-in
 
@@ -48,9 +49,14 @@ weather:
 #   include_keywords: if set, only stories mentioning at least one of these
 #                     words are kept, and they're ranked by how many match.
 #                     A trailing * matches word endings (flood* = floods, flooding).
+#                     Phrases work too ("rail strike*"). Words after a hyphen
+#                     don't match, so `grid` skips "off-grid".
+#                     For anything fancier, 're:<regular expression>'.
 #   exclude_keywords: stories mentioning any of these are skipped.
+#                     're:\blive$' skips headlines ending in "live" (live blogs).
 #
-# A story only ever appears once, in the first section that picks it.
+# A story only ever appears once, in the first section that picks it. The same
+# story from two outlets (headlines sharing most of their words) counts as one.
 sections:
   - title: "Top headlines"
     max_items: 7
@@ -59,7 +65,7 @@ sections:
       - {url: "https://www.theguardian.com/world/rss", name: "Guardian"}
       - {url: "https://feeds.npr.org/1001/rss.xml", name: "NPR"}
       - {url: "https://www.aljazeera.com/xml/rss/all.xml", name: "Al Jazeera"}
-    exclude_keywords: ["live updates", "quiz", "in pictures"]
+    exclude_keywords: ["live updates", 're:\blive$', "quiz", "in pictures"]
 
   - title: "AI & IT"
     max_items: 7
@@ -99,7 +105,7 @@ sections:
       - drought
       # weather and hazards
       - flood*
-      - storm*
+      - storm*                  # "Storm Shadow" missiles are excluded below
       - heatwave
       - wildfire*
       - weather warning*
@@ -116,19 +122,29 @@ sections:
       - inflation
       - shortage*
       # health and safety
-      - recall*
+      - recall                  # not "recalled", which is mostly "he recalled"
+      - recalls
+      - product recall*
       - outbreak*
       - bird flu
       - norovirus
-      # disruption
-      - strike*
+      # disruption (not plain "strike", which mostly means military strikes)
+      - strike action
+      - industrial action
+      - walkout*
+      - rail strike*
+      - train strike*
+      - tube strike*
+      - bus strike*
+      - postal strike*
       - rail disruption
       # scams and cyber risks to households
       - scam*
       - phishing
       - data breach*
       - ransomware
-    exclude_keywords: ["football", "cricket", "rugby", "tennis"]
+    exclude_keywords: ["football", "cricket", "rugby", "tennis", "storm shadow",
+                       "missile*", "airstrike*", 're:\blive$']
 
 # A small "Markets" box in the bottom-right corner: price, daily change and
 # a 30-day trend line for up to 6 symbols. Prices come from Yahoo Finance
@@ -161,6 +177,8 @@ sudoku:
 printer:
   backend: file
   copies: 1
+  retries: 3                    # if printing fails on schedule, try again...
+  retry_delay_minutes: 5        # ...this many minutes apart (a sleeping printer)
   ipp:
     # Usually ipp://<printer-ip>/ipp/print. Use ipps:// for an encrypted connection.
     uri: "ipp://192.168.1.50/ipp/print"
@@ -182,5 +200,6 @@ printer:
     subject: "Daily newspaper"
 
 output:
-  dir: /output                  # PDFs are kept here too
+  dir: output                   # PDFs (and state.json) are kept here. In Docker
+                                # this is always the /output volume.
   keep_days: 14                 # delete older PDFs (0 = keep forever)

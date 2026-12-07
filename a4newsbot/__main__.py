@@ -9,9 +9,12 @@ import os
 import sys
 
 from . import __version__
-from .app import local_now, run_forever, run_once
+from .app import local_now, output_dir, run_forever, run_once
 from .config import ConfigError, load_config
 from .fetch import fetch_feed
+from .printers import PrintError, check_printer
+from .stocks import fetch_quotes
+from .weather import fetch_weather
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -25,7 +28,7 @@ def main(argv: list[str] | None = None) -> int:
     once = sub.add_parser("once", help="make one edition now")
     once.add_argument("--no-print", action="store_true", help="only save the PDF")
     once.add_argument("--output", "-o", help="write the PDF to this path")
-    sub.add_parser("check", help="validate the config and test every feed")
+    sub.add_parser("check", help="validate the config and test feeds, weather, markets and printer")
 
     args = parser.parse_args(argv)
     level = logging.DEBUG if args.verbose else getattr(logging, os.environ.get("LOG_LEVEL", "INFO").upper(), logging.INFO)
@@ -61,6 +64,28 @@ def check(cfg: dict) -> int:
             bad += not items
             url = f["url"] if isinstance(f, dict) else f
             print(f"  {status} {len(items):3d} items ({len(fresh)} in last 48h)  {url}")
+
+    if cfg["weather"]["enabled"]:
+        w = fetch_weather(cfg)
+        bad += w is None
+        print(f"\n[Weather]\n  {'OK  ' + w.line if w else 'ERR could not get the forecast'}")
+
+    quotes = fetch_quotes(cfg)
+    if quotes is not None:
+        print("\n[Markets]")
+        for q in quotes:
+            bad += not q.ok
+            print(f"  {'OK ' if q.ok else 'ERR'} {q.symbol:<10} {q.price_text() if q.ok else 'unavailable'}")
+
+    print("\n[Output]")
+    print(f"  OK  PDFs are saved in {output_dir(cfg).resolve()}")
+
+    print("\n[Printer]")
+    try:
+        print(f"  OK  {check_printer(cfg)}")
+    except PrintError as exc:
+        bad += 1
+        print(f"  ERR {exc}")
     return 1 if bad else 0
 
 

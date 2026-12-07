@@ -48,6 +48,7 @@ VT_LANGUAGE = 0x48
 VT_MIME = 0x49
 VT_NAME = 0x42
 OP_PRINT_JOB = 0x0002
+OP_GET_PRINTER_ATTRIBUTES = 0x000B
 
 
 def _attr(value_tag: int, name: str, value: str | int) -> bytes:
@@ -59,15 +60,20 @@ def _attr(value_tag: int, name: str, value: str | int) -> bytes:
     return struct.pack(">BH", value_tag, len(n)) + n + struct.pack(">H", len(raw)) + raw
 
 
-def build_print_job(printer_uri: str, document: bytes, job_name: str, copies: int = 1,
-                    sides: str | None = None, color: bool | None = None,
-                    request_id: int = 1) -> bytes:
-    body = struct.pack(">BBHI", 1, 1, OP_PRINT_JOB, request_id)
+def _operation_header(op: int, printer_uri: str, request_id: int) -> bytes:
+    body = struct.pack(">BBHI", 1, 1, op, request_id)
     body += bytes([TAG_OPERATION])
     body += _attr(VT_CHARSET, "attributes-charset", "utf-8")
     body += _attr(VT_LANGUAGE, "attributes-natural-language", "en")
     body += _attr(VT_URI, "printer-uri", printer_uri)
     body += _attr(VT_NAME, "requesting-user-name", "a4newsbot")
+    return body
+
+
+def build_print_job(printer_uri: str, document: bytes, job_name: str, copies: int = 1,
+                    sides: str | None = None, color: bool | None = None,
+                    request_id: int = 1) -> bytes:
+    body = _operation_header(OP_PRINT_JOB, printer_uri, request_id)
     body += _attr(VT_NAME, "job-name", job_name)
     body += _attr(VT_MIME, "document-format", "application/pdf")
     body += bytes([TAG_JOB])
@@ -85,28 +91,37 @@ def ipp_http_url(uri: str) -> str:
     """ipp://host/path -> http://host:631/path (ipps -> https)."""
     parts = urlsplit(uri)
     scheme = {"ipp": "http", "ipps": "https"}.get(parts.scheme, parts.scheme)
-    netloc = parts.netloc if parts.port else f"{parts.hostname}:631"
+    host = parts.hostname or ""
+    if ":" in host:  # IPv6 literal: keep the brackets
+        host = f"[{host}]"
+    netloc = parts.netloc if parts.port else f"{host}:631"
     return urlunsplit((scheme, netloc, parts.path or "/ipp/print", "", ""))
+
+
+def _ipp_request(icfg: dict, payload: bytes, timeout: float = 60) -> bytes:
+    uri = icfg.get("uri")
+    if not uri:
+        raise PrintError("printer.ipp.uri is not set (e.g. ipp://192.168.1.50/ipp/print)")
+    try:
+        resp = requests.post(
+            ipp_http_url(uri), data=payload, headers={"Content-Type": "application/ipp"},
+            timeout=timeout, verify=bool(icfg.get("verify_tls", False)),
+        )
+    except requests.RequestException as exc:
+        raise PrintError(f"could not reach printer at {uri}: {exc}") from exc
+    if resp.status_code != 200 or len(resp.content) < 8:
+        raise PrintError(f"printer returned HTTP {resp.status_code}")
+    return resp.content
 
 
 def print_ipp(pdf: bytes, job_name: str, cfg: dict) -> None:
     pcfg = cfg["printer"]
     icfg = pcfg["ipp"]
     uri = icfg.get("uri")
-    if not uri:
-        raise PrintError("printer.ipp.uri is not set (e.g. ipp://192.168.1.50/ipp/print)")
-    payload = build_print_job(uri, pdf, job_name, pcfg.get("copies", 1),
+    payload = build_print_job(uri or "", pdf, job_name, pcfg.get("copies", 1),
                               icfg.get("sides"), icfg.get("color"))
-    try:
-        resp = requests.post(
-            ipp_http_url(uri), data=payload, headers={"Content-Type": "application/ipp"},
-            timeout=60, verify=bool(icfg.get("verify_tls", False)),
-        )
-    except requests.RequestException as exc:
-        raise PrintError(f"could not reach printer at {uri}: {exc}") from exc
-    if resp.status_code != 200 or len(resp.content) < 8:
-        raise PrintError(f"printer returned HTTP {resp.status_code}")
-    status = struct.unpack(">H", resp.content[2:4])[0]
+    content = _ipp_request(icfg, payload)
+    status = struct.unpack(">H", content[2:4])[0]
     if status >= 0x0100:
         hint = " (printer may not accept PDF; try the cups backend)" if status == 0x040A else ""
         raise PrintError(f"printer rejected the job, IPP status 0x{status:04x}{hint}")
@@ -141,6 +156,21 @@ def print_cups(pdf_path: Path, job_name: str, cfg: dict) -> None:
 # Email-to-print
 # --------------------------------------------------------------------------
 
+def _smtp_connect(ecfg: dict) -> smtplib.SMTP:
+    port = int(ecfg.get("smtp_port", 587))
+    if port == 465:
+        return smtplib.SMTP_SSL(ecfg["smtp_host"], port, timeout=60,
+                                context=ssl.create_default_context())
+    server = smtplib.SMTP(ecfg["smtp_host"], port, timeout=60)
+    if ecfg.get("starttls", True):
+        try:
+            server.starttls(context=ssl.create_default_context())
+        except BaseException:
+            server.close()
+            raise
+    return server
+
+
 def print_email(pdf: bytes, filename: str, cfg: dict) -> None:
     ecfg = cfg["printer"]["email"]
     for key in ("to", "from", "smtp_host"):
@@ -152,15 +182,8 @@ def print_email(pdf: bytes, filename: str, cfg: dict) -> None:
     msg["Subject"] = ecfg.get("subject") or filename
     msg.set_content("Today's paper is attached.")
     msg.add_attachment(pdf, maintype="application", subtype="pdf", filename=filename)
-    port = int(ecfg.get("smtp_port", 587))
     try:
-        if port == 465:
-            server = smtplib.SMTP_SSL(ecfg["smtp_host"], port, timeout=60,
-                                      context=ssl.create_default_context())
-        else:
-            server = smtplib.SMTP(ecfg["smtp_host"], port, timeout=60)
-            if ecfg.get("starttls", True):
-                server.starttls(context=ssl.create_default_context())
+        server = _smtp_connect(ecfg)
         with server:
             if ecfg.get("username"):
                 server.login(ecfg["username"], ecfg.get("password", ""))
@@ -168,6 +191,59 @@ def print_email(pdf: bytes, filename: str, cfg: dict) -> None:
     except (smtplib.SMTPException, OSError) as exc:
         raise PrintError(f"email failed: {exc}") from exc
     log.info("emailed to %s", ecfg["to"])
+
+
+# --------------------------------------------------------------------------
+# `a4newsbot check`: can we reach the printer, without printing anything?
+# --------------------------------------------------------------------------
+
+def check_printer(cfg: dict) -> str:
+    """Return a short OK message, or raise PrintError saying what's wrong."""
+    pcfg = cfg["printer"]
+    backend = pcfg["backend"]
+    if backend in ("file", "none"):
+        return f"backend '{backend}': nothing to check"
+    if backend == "ipp":
+        icfg = pcfg["ipp"]
+        payload = _operation_header(OP_GET_PRINTER_ATTRIBUTES, icfg.get("uri") or "", 1)
+        payload += bytes([TAG_END])
+        content = _ipp_request(icfg, payload, timeout=15)
+        status = struct.unpack(">H", content[2:4])[0]
+        if status >= 0x0100:
+            raise PrintError(f"printer answered with IPP status 0x{status:04x}")
+        if b"application/pdf" not in content:
+            raise PrintError("printer is reachable but doesn't list PDF support; "
+                             "printing may fail (the cups backend converts for you)")
+        return f"printer at {icfg['uri']} is reachable and accepts PDF"
+    if backend == "cups":
+        ccfg = pcfg["cups"]
+        cmd = ["lpstat"]
+        if ccfg.get("server"):
+            cmd += ["-h", str(ccfg["server"])]
+        cmd += ["-p", str(ccfg["printer"])] if ccfg.get("printer") else ["-d"]
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        except FileNotFoundError as exc:
+            raise PrintError("the 'lpstat' command is missing (install cups-client)") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise PrintError("CUPS server did not answer within 30 s") from exc
+        if res.returncode != 0:
+            raise PrintError(f"lpstat failed: {res.stderr.strip() or res.stdout.strip()}")
+        return res.stdout.strip() or "CUPS server answered"
+    if backend == "email":
+        ecfg = pcfg["email"]
+        for key in ("to", "from", "smtp_host"):
+            if not ecfg.get(key):
+                raise PrintError(f"printer.email.{key} is not set")
+        try:
+            server = _smtp_connect(ecfg)
+            with server:
+                if ecfg.get("username"):
+                    server.login(ecfg["username"], ecfg.get("password", ""))
+        except (smtplib.SMTPException, OSError) as exc:
+            raise PrintError(f"email server check failed: {exc}") from exc
+        return f"logged in to {ecfg['smtp_host']}; mail will go to {ecfg['to']}"
+    raise PrintError(f"unknown backend {backend}")
 
 
 def deliver(pdf: bytes, pdf_path: Path, cfg: dict) -> None:

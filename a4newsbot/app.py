@@ -12,24 +12,35 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from . import sudoku
+from .config import DAYS
 from .fetch import Section, gather_sections
-from .printers import deliver
+from .printers import PrintError, deliver
 from .render import Edition, render_pdf
+from .state import State
 from .stocks import fetch_quotes
 from .weather import fetch_weather
 
 log = logging.getLogger(__name__)
 
-DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
-
-
 def local_now(cfg: dict) -> dt.datetime:
     return dt.datetime.now(ZoneInfo(cfg["newspaper"]["timezone"]))
 
 
-def make_edition(cfg: dict, now: dt.datetime | None = None) -> Edition:
+def previous_edition_day(cfg: dict, day: dt.date) -> dt.date:
+    """The last scheduled day before ``day``: whose puzzle readers last got."""
+    days = set(cfg["schedule"]["days"])
+    for back in range(1, 8):
+        prev = day - dt.timedelta(days=back)
+        if DAYS[prev.weekday()] in days:
+            return prev
+    return day - dt.timedelta(days=1)
+
+
+def make_edition(cfg: dict, now: dt.datetime | None = None, state: State | None = None) -> Edition:
     now = now or local_now(cfg)
-    sections = gather_sections(cfg, now.astimezone(dt.timezone.utc))
+    state = state or State()
+    state.prune(now)
+    sections = gather_sections(cfg, now.astimezone(dt.timezone.utc), state.first_seen)
     weather = fetch_weather(cfg)
 
     if weather and weather.alerts:
@@ -45,16 +56,23 @@ def make_edition(cfg: dict, now: dt.datetime | None = None) -> Edition:
             if it.source not in sources:
                 sources.append(it.source)
 
-    puzzle = solution_y = None
+    puzzle = solution_y = solution_day = None
     sc = cfg["sudoku"]
+    difficulty = sc["difficulty"]
     if sc["enabled"]:
-        puzzle, _ = sudoku.for_date(now.date(), sc["difficulty"])
+        today = now.date()
+        # Remember it, so the next edition's solution matches this puzzle.
+        state.puzzles[today.isoformat()] = difficulty
+        puzzle, _ = sudoku.for_date(today, difficulty)
         if sc.get("show_yesterdays_solution", True):
-            _, solution_y = sudoku.for_date(now.date() - dt.timedelta(days=1), sc["difficulty"])
+            solution_day = previous_edition_day(cfg, today)
+            prev_difficulty = state.puzzles.get(solution_day.isoformat(), sc["difficulty"])
+            _, solution_y = sudoku.for_date(solution_day, prev_difficulty)
 
     return Edition(
         day=now.date(), generated_at=now, sections=sections, weather=weather,
-        puzzle=puzzle, difficulty=sc["difficulty"], yesterday_solution=solution_y,
+        puzzle=puzzle, difficulty=difficulty,
+        yesterday_solution=solution_y, solution_day=solution_day,
         sources=sources,
         quotes=fetch_quotes(cfg),
         markets_title=cfg["stocks"].get("title") or "Markets",
@@ -82,22 +100,44 @@ def cleanup(directory: Path, keep_days: int) -> None:
             f.unlink(missing_ok=True)
 
 
-def run_once(cfg: dict, do_print: bool = True, out_file: str | None = None) -> Path:
+def run_once(cfg: dict, do_print: bool = True, out_file: str | None = None,
+             retry: bool = False) -> Path:
+    """Make, save and (optionally) print one edition.
+
+    With ``retry``, a failed print is tried again ``printer.retries`` times,
+    ``printer.retry_delay_minutes`` apart (for a printer that is still asleep).
+    """
     now = local_now(cfg)
-    edition = make_edition(cfg, now)
+    directory = output_dir(cfg)
+    state = State(directory / "state.json")
+    edition = make_edition(cfg, now, state)
     pdf = render_pdf(cfg, edition)
     if out_file:
         path = Path(out_file)
         path.parent.mkdir(parents=True, exist_ok=True)
     else:
-        directory = output_dir(cfg)
         path = directory / f"a4news-{now:%Y-%m-%d-%H%M}.pdf"
         cleanup(directory, cfg["output"].get("keep_days", 14))
     path.write_bytes(pdf)
+    state.save()
     log.info("saved %s (%d bytes)", path, len(pdf))
     if do_print:
-        deliver(pdf, path, cfg)
+        _deliver_with_retries(pdf, path, cfg, retries=cfg["printer"]["retries"] if retry else 0)
     return path
+
+
+def _deliver_with_retries(pdf: bytes, path: Path, cfg: dict, retries: int) -> None:
+    delay = float(cfg["printer"].get("retry_delay_minutes", 5)) * 60
+    for attempt in range(int(retries) + 1):
+        try:
+            deliver(pdf, path, cfg)
+            return
+        except PrintError as exc:
+            if attempt >= retries:
+                raise
+            log.warning("printing failed (%s); trying again in %.0f min (%d of %d)",
+                        exc, delay / 60, attempt + 1, retries)
+            time.sleep(delay)
 
 
 def next_run(cfg: dict, now: dt.datetime) -> dt.datetime:
@@ -107,12 +147,12 @@ def next_run(cfg: dict, now: dt.datetime) -> dt.datetime:
         day = now.date() + dt.timedelta(days=offset)
         if DAYS[day.weekday()] not in days:
             continue
-        for t in sorted(sched["times"], key=lambda s: tuple(map(int, s.split(":")))):
+        for t in sched["times"]:  # sorted HH:MM, checked by config
             hh, mm = map(int, t.split(":"))
             candidate = dt.datetime.combine(day, dt.time(hh, mm), tzinfo=now.tzinfo)
             if candidate > now:
                 return candidate
-    raise ValueError("schedule has no valid days")
+    raise ValueError("schedule has no valid days")  # config rules this out
 
 
 def _stop(signum, frame):  # pragma: no cover - signal handler
@@ -137,6 +177,6 @@ def run_forever(cfg: dict) -> None:
 
 def _safe_run(cfg: dict) -> None:
     try:
-        run_once(cfg)
+        run_once(cfg, retry=True)
     except Exception:  # keep the daemon alive; tomorrow is another day
         log.exception("edition failed")

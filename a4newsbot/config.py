@@ -9,12 +9,19 @@ written into the file itself.
 from __future__ import annotations
 
 import copy
+import logging
 import os
 import re
 from pathlib import Path
 from typing import Any
 
 import yaml
+
+from .fetch import keyword_pattern
+
+log = logging.getLogger(__name__)
+
+DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 
 DEFAULT_CONFIG_PATHS = (
     "/config/config.yaml",
@@ -31,6 +38,7 @@ DEFAULTS: dict[str, Any] = {
         "font_size": 7.6,
         "show_summaries": True,
         "summary_chars": 260,
+        "fill_page": True,
         "max_age_hours": 36,
         "fonts": "auto",
     },
@@ -68,6 +76,8 @@ DEFAULTS: dict[str, Any] = {
     "printer": {
         "backend": "file",
         "copies": 1,
+        "retries": 3,
+        "retry_delay_minutes": 5,
         "cups": {"printer": "", "server": "", "options": {}},
         "ipp": {"uri": "", "verify_tls": False, "sides": "one-sided", "color": False},
         "email": {
@@ -82,7 +92,7 @@ DEFAULTS: dict[str, Any] = {
         },
     },
     "output": {
-        "dir": "/output",
+        "dir": "output",
         "keep_days": 14,
     },
     "http": {
@@ -149,7 +159,36 @@ def load_config(path: str | Path | None = None) -> dict[str, Any]:
     return normalise(_expand_env(raw))
 
 
+def _warn_unknown(raw: Any, defaults: Any, where: str) -> None:
+    """Log keys that aren't settings, so a typo like `max_item:` doesn't go unnoticed."""
+    if not isinstance(raw, dict) or not isinstance(defaults, dict) or not defaults:
+        return  # free-form mappings (e.g. printer.cups.options) aren't checked
+    for key, val in raw.items():
+        if key not in defaults:
+            log.warning("unknown config setting '%s%s' is ignored", where, key)
+        else:
+            _warn_unknown(val, defaults[key], f"{where}{key}.")
+
+
+def _parse_time(t: Any) -> str:
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})", str(t).strip())
+    if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
+        hint = " (put times in quotes: YAML reads 06:30 as a number)" if isinstance(t, int) else ""
+        raise ConfigError(f"schedule time '{t}' must be a time of day like \"06:30\"{hint}")
+    return f"{int(m.group(1)):02d}:{m.group(2)}"
+
+
+def _parse_day(d: Any) -> str:
+    day = str(d).strip().lower()[:3]
+    if day not in DAYS:
+        raise ConfigError(f"schedule day '{d}' must be one of {', '.join(DAYS)}")
+    return day
+
+
 def normalise(raw: dict[str, Any]) -> dict[str, Any]:
+    _warn_unknown({k: v for k, v in raw.items() if k != "sections"}, DEFAULTS, "")
+    for i, sec in enumerate(raw.get("sections") or []):
+        _warn_unknown(sec, SECTION_DEFAULTS, f"sections[{i}].")
     cfg = _merge(DEFAULTS, raw)
 
     # Environment overrides that are handy in docker-compose.
@@ -167,18 +206,26 @@ def normalise(raw: dict[str, Any]) -> dict[str, Any]:
             s["feeds"] = [s["feeds"]]
         if not s["feeds"]:
             raise ConfigError(f"section '{s['title']}' has no feeds")
-        s["include_keywords"] = [str(k) for k in s["include_keywords"] or []]
-        s["exclude_keywords"] = [str(k) for k in s["exclude_keywords"] or []]
+        for key in ("include_keywords", "exclude_keywords"):
+            s[key] = [str(k) for k in s[key] or []]
+            try:
+                keyword_pattern(s[key])
+            except ValueError as exc:
+                raise ConfigError(f"section '{s['title']}' {key}: {exc}") from exc
         sections.append(s)
     cfg["sections"] = sections
 
     sched = cfg["schedule"]
     if isinstance(sched["times"], str):
         sched["times"] = [sched["times"]]
-    for t in sched["times"]:
-        if not re.fullmatch(r"\d{1,2}:\d{2}", str(t)):
-            raise ConfigError(f"schedule time '{t}' must look like HH:MM")
-    sched["days"] = [str(d)[:3].lower() for d in sched["days"]]
+    sched["times"] = sorted({_parse_time(t) for t in sched["times"] or []})
+    if not sched["times"]:
+        raise ConfigError("schedule.times needs at least one time")
+    if isinstance(sched["days"], str):
+        sched["days"] = [sched["days"]]
+    sched["days"] = [_parse_day(d) for d in sched["days"] or []]
+    if not sched["days"]:
+        raise ConfigError("schedule.days needs at least one day")
 
     backend = cfg["printer"]["backend"]
     if backend not in ("file", "none", "cups", "ipp", "email"):
