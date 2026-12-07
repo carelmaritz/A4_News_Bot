@@ -35,6 +35,7 @@ from reportlab.platypus import (
 from reportlab.platypus.flowables import HRFlowable
 
 from .fetch import NewsItem, Section
+from .stocks import Quote
 from .sudoku import Grid
 from .weather import Weather
 
@@ -74,6 +75,8 @@ class Edition:
     difficulty: str = "medium"
     yesterday_solution: Grid | None = None
     sources: list[str] = field(default_factory=list)
+    quotes: list[Quote] | None = None  # None = markets box turned off
+    markets_title: str = "Markets"
 
 
 _FONTS_CACHE: dict[str, Fonts] = {}
@@ -172,6 +175,18 @@ class _Layout:
         self.mini_size = 22 * mm
         show_mini = edition.yesterday_solution is not None and self.ncols >= 2
         self.mini_h = self.mini_size + 14 if show_mini else 0
+        self.row_h = 10.5 * mm
+        n_quotes = len(edition.quotes or [])
+        self.stocks_h = 20 + max(n_quotes, 1) * self.row_h if edition.quotes is not None else 0
+
+        # Boxes pinned to the bottom of a column, stacked upwards in this order.
+        self.boxes: dict[int, list] = {}
+        if edition.puzzle:
+            self.boxes.setdefault(0, []).append((self.sudoku_h, self._sudoku))
+        if self.mini_h:
+            self.boxes.setdefault(min(1, self.ncols - 1), []).append((self.mini_h, self._mini_solution))
+        if self.stocks_h:
+            self.boxes.setdefault(self.ncols - 1, []).append((self.stocks_h, self._stocks))
 
         fs = self.fs
         self.st_section = ParagraphStyle(
@@ -238,11 +253,7 @@ class _Layout:
         frames = []
         for i in range(self.ncols):
             x = MARGIN + i * (self.col_w + GUTTER)
-            reserve = 0
-            if i == 0:
-                reserve = self.sudoku_h
-            elif i == 1:
-                reserve = self.mini_h
+            reserve = sum(h for h, _ in self.boxes.get(i, []))
             y = self.body_bottom + reserve
             h = self.body_top - y - 3
             frames.append(Frame(x, y, self.col_w, h, leftPadding=0, rightPadding=0,
@@ -256,10 +267,12 @@ class _Layout:
         self._masthead(c)
         self._column_rules(c)
         self._footer(c)
-        if self.ed.puzzle:
-            self._sudoku(c)
-        if self.mini_h:
-            self._mini_solution(c)
+        for col, boxes in self.boxes.items():
+            x = MARGIN + col * (self.col_w + GUTTER)
+            y = self.body_bottom
+            for height, draw in boxes:
+                draw(c, x, y)
+                y += height
         c.restoreState()
 
     def _masthead(self, c):
@@ -332,24 +345,23 @@ class _Layout:
                     cy = y + size - (r + 0.5) * cell - font_size * 0.35
                     c.drawCentredString(cx, cy, str(v))
 
-    def _sudoku(self, c):
+    def _sudoku(self, c, x0: float, y0: float):
         size = self.sudoku_size
-        x = MARGIN + (self.col_w - size) / 2
-        y = self.body_bottom + 4
+        x = x0 + (self.col_w - size) / 2
+        y = y0 + 4
         c.setLineWidth(1.4)
-        c.line(MARGIN, y + size + 13, MARGIN + self.col_w, y + size + 13)
+        c.line(x0, y + size + 13, x0 + self.col_w, y + size + 13)
         c.setFont(self.f.sans_bold, self.fs + 2.6)
-        c.drawString(MARGIN, y + size + 4, "SUDOKU")
+        c.drawString(x0, y + size + 4, "SUDOKU")
         c.setFont(self.f.sans, self.fs - 0.6)
         c.setFillColor(GREY)
-        c.drawRightString(MARGIN + self.col_w, y + size + 4, self.ed.difficulty.capitalize())
+        c.drawRightString(x0 + self.col_w, y + size + 4, self.ed.difficulty.capitalize())
         c.setFillColor(colors.black)
         self._grid(c, self.ed.puzzle, x, y, size, size / 9 * 0.62, self.f.sans_bold, 0.35, 1.3)
 
-    def _mini_solution(self, c):
+    def _mini_solution(self, c, x0: float, y0: float):
         size = self.mini_size
-        x0 = MARGIN + self.col_w + GUTTER
-        y = self.body_bottom + 4
+        y = y0 + 4
         c.setLineWidth(0.6)
         c.line(x0, y + size + 10, x0 + self.col_w, y + size + 10)
         c.setFont(self.f.sans_bold, self.fs - 1)
@@ -366,6 +378,103 @@ class _Layout:
         )
         w, h = p.wrap(self.col_w - size - 4, size)
         p.drawOn(c, tx, y + size - h)
+
+    def _stocks(self, c, x0: float, y0: float):
+        quotes = self.ed.quotes or []
+        w = self.col_w
+        top = y0 + self.stocks_h - 2
+        c.setStrokeColor(colors.black)
+        c.setLineWidth(1.4)
+        c.line(x0, top, x0 + w, top)
+        c.setFont(self.f.sans_bold, self.fs + 2.6)
+        c.drawString(x0, top - 9, self._plain(self.ed.markets_title.upper()))
+        dates = [q.as_of for q in quotes if q.as_of]
+        if dates:
+            c.setFont(self.f.sans, self.fs - 0.6)
+            c.setFillColor(GREY)
+            days = int(self.cfg["stocks"].get("trend_days", 30))
+            last = max(dates)
+            c.drawRightString(x0 + w, top - 9, f"{last.day} {last:%b} · {days}-day trend")
+            c.setFillColor(colors.black)
+
+        big, small = self.fs + 0.8, self.fs - 1.2
+        name_w = w * 0.40
+        spark_x0, spark_x1 = x0 + w * 0.43, x0 + w * 0.69
+        row_top = top - 14
+        if not quotes:
+            return
+        for i, q in enumerate(quotes):
+            if i:
+                c.setStrokeColor(LIGHT)
+                c.setLineWidth(0.3)
+                c.line(x0, row_top + 2, x0 + w, row_top + 2)
+                c.setStrokeColor(colors.black)
+            c.setFont(self.f.sans_bold, big)
+            c.drawString(x0, row_top - 9, self._fit(q.symbol.lstrip("^"), self.f.sans_bold, big, name_w))
+            if q.name != q.symbol:
+                c.setFont(self.f.sans, small)
+                c.setFillColor(GREY)
+                c.drawString(x0, row_top - 18, self._fit(q.name, self.f.sans, small, name_w))
+                c.setFillColor(colors.black)
+            if not q.ok:
+                c.setFont(self.f.serif_italic, self.fs)
+                c.setFillColor(GREY)
+                c.drawRightString(x0 + w, row_top - 9, "unavailable")
+                c.setFillColor(colors.black)
+            else:
+                self._sparkline(c, q.closes, spark_x0, row_top - 22, spark_x1 - spark_x0, 17)
+                c.setFont(self.f.sans_bold, big)
+                c.drawRightString(x0 + w, row_top - 9, self._plain(q.price_text()))
+                if q.change_pct is not None:
+                    pct = f"{'+' if q.change_pct >= 0 else '-'}{abs(q.change_pct):.2f}%"
+                    c.setFont(self.f.sans, small + 0.4)
+                    c.drawRightString(x0 + w, row_top - 18, pct)
+                    tw = c.stringWidth(pct, self.f.sans, small + 0.4)
+                    self._arrow(c, x0 + w - tw - 5, row_top - 17.5, q.change_pct >= 0)
+            row_top -= self.row_h
+
+    def _sparkline(self, c, values: list[float], x: float, y: float, w: float, h: float):
+        if len(values) < 2:
+            return
+        lo, hi = min(values), max(values)
+        span = (hi - lo) or 1.0
+        pts = [(x + i * w / (len(values) - 1), y + (v - lo) / span * h) for i, v in enumerate(values)]
+        # Dotted line at the starting price shows whether it is up or down over the period.
+        c.setStrokeColor(LIGHT)
+        c.setLineWidth(0.3)
+        c.setDash(1, 1.5)
+        c.line(x, pts[0][1], x + w, pts[0][1])
+        c.setDash()
+        c.setStrokeColor(colors.black)
+        c.setLineWidth(0.7)
+        path = c.beginPath()
+        path.moveTo(*pts[0])
+        for p in pts[1:]:
+            path.lineTo(*p)
+        c.drawPath(path, stroke=1, fill=0)
+        c.circle(pts[-1][0], pts[-1][1], 0.9, stroke=0, fill=1)
+
+    def _arrow(self, c, x: float, y: float, up: bool):
+        s = 2.6
+        path = c.beginPath()
+        if up:
+            path.moveTo(x - s, y)
+            path.lineTo(x + s, y)
+            path.lineTo(x, y + s * 1.6)
+        else:
+            path.moveTo(x - s, y + s * 1.6)
+            path.lineTo(x + s, y + s * 1.6)
+            path.lineTo(x, y)
+        path.close()
+        c.drawPath(path, stroke=0, fill=1)
+
+    def _fit(self, text: str, font: str, size: float, max_w: float) -> str:
+        text = self._plain(text)
+        if pdfmetrics.stringWidth(text, font, size) <= max_w:
+            return text
+        while text and pdfmetrics.stringWidth(text + "…", font, size) > max_w:
+            text = text[:-1]
+        return text.rstrip() + "…"
 
     def _plain(self, text: str) -> str:
         if self.f.unicode:

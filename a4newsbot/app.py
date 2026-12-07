@@ -15,6 +15,7 @@ from . import sudoku
 from .fetch import Section, gather_sections
 from .printers import deliver
 from .render import Edition, render_pdf
+from .stocks import fetch_quotes
 from .weather import fetch_weather
 
 log = logging.getLogger(__name__)
@@ -55,6 +56,8 @@ def make_edition(cfg: dict, now: dt.datetime | None = None) -> Edition:
         day=now.date(), generated_at=now, sections=sections, weather=weather,
         puzzle=puzzle, difficulty=sc["difficulty"], yesterday_solution=solution_y,
         sources=sources,
+        quotes=fetch_quotes(cfg),
+        markets_title=cfg["stocks"].get("title") or "Markets",
     )
 
 

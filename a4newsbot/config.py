@@ -59,6 +59,12 @@ DEFAULTS: dict[str, Any] = {
         "difficulty": "medium",
         "show_yesterdays_solution": True,
     },
+    "stocks": {
+        "enabled": False,
+        "title": "Markets",
+        "symbols": [],
+        "trend_days": 30,
+    },
     "printer": {
         "backend": "file",
         "copies": 1,
@@ -181,6 +187,15 @@ def normalise(raw: dict[str, Any]) -> dict[str, Any]:
     w = cfg["weather"]
     if w["enabled"] and (w["latitude"] is None or w["longitude"] is None):
         raise ConfigError("weather.enabled needs latitude and longitude")
+
+    st = cfg["stocks"]
+    if isinstance(st["symbols"], str):
+        st["symbols"] = [st["symbols"]]
+    for i, sym in enumerate(st["symbols"] or []):
+        if isinstance(sym, dict) and "symbol" not in sym:
+            raise ConfigError(f"stocks.symbols[{i}] needs a 'symbol'")
+    if len(st["symbols"] or []) > 6:
+        raise ConfigError("stocks.symbols: at most 6 fit in the box")
 
     if cfg["sudoku"]["difficulty"] not in ("easy", "medium", "hard"):
         raise ConfigError("sudoku.difficulty must be easy, medium or hard")

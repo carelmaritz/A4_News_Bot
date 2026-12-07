@@ -130,6 +130,24 @@ sections:
       - ransomware
     exclude_keywords: ["football", "cricket", "rugby", "tennis"]
 
+# A small "Markets" box in the bottom-right corner: price, daily change and
+# a 30-day trend line for up to 6 symbols. Prices come from Yahoo Finance
+# (no API key). Use Yahoo's symbols, which you can look up on finance.yahoo.com:
+#   AAPL, MSFT          US shares
+#   ^GSPC, ^IXIC, ^FTSE  indices (S&P 500, Nasdaq, FTSE 100)
+#   VOD.L, NPN.JO, SAP.DE  London, Johannesburg, Frankfurt…
+#   BTC-USD             crypto
+#   EURUSD=X, USDZAR=X  exchange rates
+# Prices are from the last close (or the latest trade if the market is open).
+stocks:
+  enabled: true
+  title: "Markets"
+  trend_days: 30
+  symbols:
+    - {symbol: "^GSPC", name: "S&P 500"}
+    - AAPL
+    - MSFT
+
 sudoku:
   enabled: true
   difficulty: medium            # easy, medium or hard

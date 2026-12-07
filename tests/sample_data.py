@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 from email.utils import format_datetime
+from urllib.parse import unquote as requests_unquote
 from xml.sax.saxutils import escape
 
 LOREM = (
@@ -80,6 +81,31 @@ WEATHER_JSON = {
 }
 
 
+def yahoo_chart(symbol: str) -> dict:
+    """A fake Yahoo Finance chart response with a gentle random walk."""
+    import random
+
+    rng = random.Random(symbol)
+    base = {"AAPL": 231.4, "^GSPC": 6050.0, "VOD.L": 72.5}.get(symbol, 100.0)
+    closes, price = [], base
+    for _ in range(22):
+        price *= 1 + rng.uniform(-0.02, 0.021)
+        closes.append(round(price, 2))
+    closes[5] = None  # Yahoo sometimes has gaps
+    start = 1_762_000_000
+    return {"chart": {"result": [{
+        "meta": {
+            "currency": "GBp" if symbol.endswith(".L") else "USD",
+            "symbol": symbol,
+            "regularMarketPrice": closes[-1],
+            "regularMarketTime": start + 21 * 86400,
+            "shortName": {"AAPL": "Apple Inc.", "VOD.L": "Vodafone Group Plc"}.get(symbol),
+        },
+        "timestamp": [start + i * 86400 for i in range(22)],
+        "indicators": {"quote": [{"close": closes}]},
+    }], "error": None}}
+
+
 def sample_config(tmp_dir: str = "output") -> dict:
     from a4newsbot.config import normalise
 
@@ -99,6 +125,9 @@ def sample_config(tmp_dir: str = "output") -> dict:
                 "exclude_keywords": ["football"],
             },
         ],
+        "stocks": {"enabled": True, "symbols": [
+            {"symbol": "^GSPC", "name": "S&P 500"}, "AAPL", "VOD.L",
+        ]},
         "output": {"dir": tmp_dir},
     })
 
@@ -121,6 +150,9 @@ class FakeResponse:
 def fake_get(url, *args, **kwargs):
     if "open-meteo" in url:
         return FakeResponse(json_data=WEATHER_JSON)
+    if "finance.yahoo.com" in url:
+        symbol = requests_unquote(url.rsplit("/", 1)[-1])
+        return FakeResponse(json_data=yahoo_chart(symbol))
     if url in STORIES:
         return FakeResponse(rss(url))
     return FakeResponse(status=404)

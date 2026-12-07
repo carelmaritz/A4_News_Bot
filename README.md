@@ -20,6 +20,8 @@ file. It needs no API keys.
   shorter first, then the least important stories are dropped.
 - **Local weather and resilience alerts** from [Open-Meteo](https://open-meteo.com)
   (free, no key): frost, heat, strong wind, heavy rain, storms and high UV.
+- **A markets box** with up to six shares, indices, currencies or crypto:
+  price, daily change and a 30-day trend line (from Yahoo Finance, no key).
 - **A daily sudoku** (easy, medium or hard) with exactly one solution, plus
   yesterday's solution.
 - **Printing** over IPP (most network printers, no drivers needed), through a
@@ -107,6 +109,24 @@ RSS icon. For sites without one, [hnrss.org](https://hnrss.org) (Hacker
 News) and Google News search feeds
 (`https://news.google.com/rss/search?q=your+topic`) are useful.
 
+### Markets box
+
+```yaml
+stocks:
+  enabled: true
+  symbols:
+    - {symbol: "^GSPC", name: "S&P 500"}
+    - AAPL
+    - NPN.JO
+```
+
+Use the symbols [Yahoo Finance](https://finance.yahoo.com) uses: add the
+exchange suffix for non-US shares (`.L` London, `.JO` Johannesburg, `.DE`
+Frankfurt, `.AX` Sydney…), `^` for indices, `BTC-USD` for crypto and
+`EURUSD=X` for exchange rates. The name is optional; it's looked up if you
+leave it out. Yahoo's price service is free but unofficial, so if it ever
+fails the box says "unavailable" and the rest of the paper still prints.
+
 ### Household resilience
 
 The example "Household resilience" section filters general news for keywords
@@ -189,6 +209,7 @@ so they need no network. The code is small:
 | `a4newsbot/config.py` | Loads and validates `config.yaml` |
 | `a4newsbot/fetch.py` | Fetches feeds; filters, ranks and de-duplicates stories |
 | `a4newsbot/weather.py` | Open-Meteo forecast and alerts |
+| `a4newsbot/stocks.py` | Share prices and trends for the markets box |
 | `a4newsbot/sudoku.py` | Puzzle generator (seeded by date) |
 | `a4newsbot/render.py` | A4 page layout with ReportLab |
 | `a4newsbot/printers.py` | IPP, CUPS and email delivery |

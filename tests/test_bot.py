@@ -8,17 +8,18 @@ from zoneinfo import ZoneInfo
 import pytest
 from pypdf import PdfReader
 
-from a4newsbot import app, fetch, printers, sudoku, weather
+from a4newsbot import app, fetch, printers, stocks, sudoku, weather
 from a4newsbot.config import ConfigError, load_config, normalise
 from a4newsbot.render import render_pdf
 
-from sample_data import WEATHER_JSON, fake_get, sample_config
+from sample_data import WEATHER_JSON, fake_get, sample_config, yahoo_chart
 
 
 @pytest.fixture(autouse=True)
 def no_network(monkeypatch):
     monkeypatch.setattr(fetch.requests, "get", fake_get)
     monkeypatch.setattr(weather.requests, "get", fake_get)
+    monkeypatch.setattr(stocks.requests, "get", fake_get)
 
 
 # ---- sudoku ---------------------------------------------------------------
@@ -106,6 +107,39 @@ def test_weather_alerts():
     assert any(a.startswith("Wind") for a in w.alerts)
 
 
+# ---- stocks -----------------------------------------------------------------
+
+def test_parse_chart():
+    q = stocks.parse_chart(yahoo_chart("AAPL"), "AAPL")
+    assert q.ok and q.name == "Apple Inc." and q.currency == "USD"
+    assert len(q.closes) == 21  # the gap was skipped
+    assert q.change_pct == pytest.approx((q.closes[-1] / q.closes[-2] - 1) * 100)
+    assert q.price_text().startswith("$")
+
+
+def test_price_formats():
+    assert stocks.Quote("VOD.L", "Vodafone", 72.46, currency="GBp").price_text() == "72.5p"
+    assert stocks.Quote("^GSPC", "S&P", 6050.12, currency="USD").price_text() == "$6,050.12"
+    assert stocks.Quote("BTC-USD", "BTC", 98765.4, currency="USD").price_text() == "$98,765"
+    assert stocks.Quote("X", "X").price_text() == "n/a"
+
+
+def test_failed_quote_is_marked_unavailable(monkeypatch):
+    cfg = sample_config()
+    cfg["stocks"]["symbols"] = ["NOPE"]
+    monkeypatch.setattr(stocks.requests, "get", lambda *a, **k: (_ for _ in ()).throw(
+        stocks.requests.ConnectionError("down")))
+    (q,) = stocks.fetch_quotes(cfg)
+    assert q.symbol == "NOPE" and not q.ok
+
+
+def test_stocks_config_limits():
+    with pytest.raises(ConfigError):
+        normalise({"stocks": {"symbols": [{"name": "no symbol"}]}})
+    with pytest.raises(ConfigError):
+        normalise({"stocks": {"symbols": list("ABCDEFG")}})
+
+
 # ---- rendering --------------------------------------------------------------
 
 def _pages(pdf: bytes) -> int:
@@ -121,6 +155,14 @@ def test_render_fits_one_page(tmp_path):
     text = PdfReader(io.BytesIO(pdf)).pages[0].extract_text()
     assert "SUDOKU" in text and "HOUSEHOLD RESILIENCE" in text
     assert "Frost" in text  # weather alert landed in the resilience section
+    assert "MARKETS" in text and "AAPL" in text and "S&P 500" in text
+
+
+@pytest.mark.parametrize("columns", [1, 2, 3])
+def test_render_any_column_count(tmp_path, columns):
+    cfg = sample_config(str(tmp_path))
+    cfg["newspaper"]["columns"] = columns
+    assert _pages(render_pdf(cfg, app.make_edition(cfg))) == 1
 
 
 def test_render_shrinks_when_overfull(tmp_path):
